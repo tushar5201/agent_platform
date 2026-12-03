@@ -7,11 +7,12 @@ import asyncio
 from pathlib import Path
 
 import aiosqlite
+from dotenv import load_dotenv
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
 from agent_platform.config import Settings
 from agent_platform.service import Caller, ChatRejected, ChatService
 from agent_platform.store import Store
-from dotenv import load_dotenv
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 
 async def main(model=None, lines=None) -> None:

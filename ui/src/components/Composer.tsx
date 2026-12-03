@@ -1,4 +1,5 @@
 import { useRef, useState, type KeyboardEvent } from "react";
+import { ArrowUp, Stop } from "./Icons";
 
 interface Props {
   streaming: boolean;
@@ -25,33 +26,38 @@ export function Composer({ streaming, onSend, onStop, maxLength = 2000 }: Props)
   };
 
   return (
-    <div className="flex items-end gap-2">
+    <div className="glass-strong flex items-end gap-2 rounded-[28px] p-2 pl-5 transition focus-within:ring-2 focus-within:ring-violet-400/50">
       <textarea
         ref={ref}
         aria-label="Message"
         rows={1}
         value={text}
         maxLength={maxLength}
-        placeholder="Ask something (Enter to send, Shift+Enter for a new line)"
+        placeholder="Message Agent Platform…"
         onChange={(e) => {
           setText(e.target.value);
           e.target.style.height = "auto";
           e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
         }}
         onKeyDown={onKey}
-        className="max-h-40 min-h-11 flex-1 resize-none rounded-xl border border-neutral-300 bg-transparent px-3 py-2.5 outline-none focus:border-blue-500 dark:border-neutral-700"
+        className="max-h-40 min-h-10 flex-1 resize-none bg-transparent py-2 text-[15.5px] outline-none placeholder:text-[color:var(--muted)]"
       />
       {streaming ? (
-        <button onClick={onStop} className="h-11 rounded-xl bg-neutral-700 px-4 text-white hover:bg-neutral-600">
-          Stop
+        <button
+          aria-label="Stop"
+          onClick={onStop}
+          className="grid size-10 shrink-0 place-items-center rounded-full bg-[color:var(--ink)] text-[color:var(--bg)] transition hover:scale-105"
+        >
+          <Stop width={16} height={16} />
         </button>
       ) : (
         <button
+          aria-label="Send"
           onClick={submit}
           disabled={!text.trim()}
-          className="h-11 rounded-xl bg-blue-600 px-4 text-white hover:bg-blue-500 disabled:opacity-40"
+          className="grad-bg grid size-10 shrink-0 place-items-center rounded-full text-white shadow-lg shadow-violet-500/30 transition hover:scale-105 disabled:scale-100 disabled:opacity-35 disabled:shadow-none"
         >
-          Send
+          <ArrowUp width={19} height={19} />
         </button>
       )}
     </div>

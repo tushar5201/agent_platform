@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     demo_mode: bool = False
 
     mcp_servers_file: str = "config/mcp_servers.json"
+    # Production: refuse to start when the server list is missing or empty (no silent "no tools").
+    require_mcp_servers: bool = False
     data_dir: str = "data"
     ui_dir: str = "ui/dist"
 

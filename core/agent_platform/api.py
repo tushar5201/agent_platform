@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -56,6 +57,7 @@ def create_app(settings: Settings | None = None, model=None, fallbacks=None) -> 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         Path(s.data_dir).mkdir(parents=True, exist_ok=True)
+        logging.getLogger("uvicorn.error").info("chat data dir: %s", Path(s.data_dir).resolve())
         store = Store(str(Path(s.data_dir) / "agent.db"))
         await store.open()
         conn = await aiosqlite.connect(str(Path(s.data_dir) / "checkpoints.db"))

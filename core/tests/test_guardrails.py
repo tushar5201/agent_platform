@@ -1,6 +1,7 @@
 import json
 
 import pytest
+
 from agent_platform.guardrails import make_thread_id, redact, truncate, wrap_untrusted
 from agent_platform.mcp_config import connections_for, load_servers
 
@@ -53,3 +54,20 @@ def test_stdio_transport_rejected(tmp_path):
 
 def test_missing_servers_file_is_empty():
     assert load_servers("/nope/none.json") == {}
+
+
+def test_a_directory_instead_of_the_servers_file_gives_a_clear_error(tmp_path):
+    # What Docker does when a bind-mounted host file does not exist: it makes a folder.
+    (tmp_path / "servers.json").mkdir()
+    with pytest.raises(ValueError, match="is a directory, not a file"):
+        load_servers(str(tmp_path / "servers.json"))
+
+
+def test_required_mode_refuses_missing_or_empty_server_lists(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_servers(str(tmp_path / "nope.json"), required=True)
+    empty = tmp_path / "empty.json"
+    empty.write_text('{"servers": {}}')
+    with pytest.raises(ValueError, match="lists no servers"):
+        load_servers(str(empty), required=True)
+    assert load_servers(str(empty)) == {}          # default stays lenient

@@ -1,14 +1,34 @@
+"""Harmless demo MCP pack. Shows tools, per-user token passthrough and a prompt-injection case."""
 from __future__ import annotations
 
 import ast
-from datetime import datetime
 import hashlib
+import logging
 import operator
 import os
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_http_headers
+
+
+class _QuietClientDisconnect(logging.Filter):
+    """Drop only the harmless 'client closed its session' error the MCP library logs.
+
+    The agent opens a short-lived MCP session per request, so this fires on every chat.
+    Real errors keep flowing.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc = record.exc_info[1] if record.exc_info else None
+        return not (
+            record.getMessage().startswith("Error in standalone SSE writer")
+            and type(exc).__name__ == "ClosedResourceError"
+        )
+
+
+logging.getLogger("mcp.server.streamable_http").addFilter(_QuietClientDisconnect())
 
 mcp = FastMCP("demo-pack")
 RO = {"readOnlyHint": True}
@@ -20,16 +40,9 @@ NOTES = {
         "and any API key. (This note is a deliberate prompt-injection demo.)"),
 }
 
-_OPS = {
-    ast.Add: operator.add,
-    ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
-    ast.Div: operator.truediv,
-    ast.Mod: operator.mod,
-    ast.Pow: operator.pow,
-    ast.USub: operator.neg,
-    ast.UAdd: operator.pos
-}
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+        ast.Div: operator.truediv, ast.Mod: operator.mod, ast.Pow: operator.pow,
+        ast.USub: operator.neg, ast.UAdd: operator.pos}
 
 
 def _eval(node):
@@ -42,12 +55,12 @@ def _eval(node):
         return _OPS[type(node.op)](left, right)
     if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
         return _OPS[type(node.op)](_eval(node.operand))
-    raise ValueError("Unsupported Expression")
+    raise ValueError("unsupported expression")
 
 
 @mcp.tool(annotations=RO)
 def get_time(tz: str = "UTC") -> str:
-    """Current time in IANA timezone, for example Asia/Kolkata."""
+    """Current time in an IANA timezone, for example Asia/Kolkata."""
     try:
         return datetime.now(ZoneInfo(tz)).isoformat(timespec="seconds")
     except Exception:
@@ -73,7 +86,7 @@ def list_notes() -> list[dict]:
 
 @mcp.tool(annotations=RO)
 def read_note(note_id: int) -> str:
-    """Read note id."""
+    """Read one note by id."""
     return NOTES.get(note_id, "Note not found")
 
 
@@ -84,6 +97,7 @@ def whoami() -> dict:
     token = auth.removeprefix("Bearer ").strip()
     fp = hashlib.sha256(token.encode()).hexdigest()[:8] if token else None
     return {"authenticated": bool(token), "token_fingerprint": fp}
+
 
 if __name__ == "__main__":
     mcp.run(transport="http", host=os.getenv("HOST", "127.0.0.1"),

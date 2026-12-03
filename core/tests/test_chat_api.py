@@ -102,9 +102,10 @@ def test_dead_mcp_server_does_not_break_chat(make_client, tmp_path):
 
 
 def test_blank_groq_key_gives_503_not_a_stream(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
     from agent_platform.api import create_app
     from agent_platform.config import Settings
-    from fastapi.testclient import TestClient
 
     monkeypatch.setenv("GROQ_API_KEY", "")
     s = Settings(internal_key="test-key", data_dir=str(tmp_path), mcp_servers_file="none.json")
@@ -113,12 +114,13 @@ def test_blank_groq_key_gives_503_not_a_stream(tmp_path, monkeypatch):
 
 
 def test_fallback_model_used_when_primary_fails(tmp_path, demo_url):
-    from agent_platform.api import create_app
-    from agent_platform.config import Settings
     from conftest import ScriptedModel
     from fastapi.testclient import TestClient
     from langchain_core.language_models.chat_models import BaseChatModel
     from langchain_core.messages import AIMessage
+
+    from agent_platform.api import create_app
+    from agent_platform.config import Settings
 
     class Failing(BaseChatModel):
         @property
@@ -147,3 +149,32 @@ def test_history_returns_plain_turns_and_is_per_user(make_client):
     assert other == []
     assert c.get("/v1/chat/h1/history").status_code == 401
     assert c.get("/v1/chat/bad.id/history", headers=gw_headers()).status_code == 422
+
+
+def test_demo_mode_names_the_missing_provider_key(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from agent_platform.api import create_app
+    from agent_platform.config import Settings
+
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    kw = {"internal_key": "test-key", "data_dir": str(tmp_path), "mcp_servers_file": "none.json",
+          "llm_model": "nvidia:some/model"}
+    with TestClient(create_app(Settings(demo_mode=True, **kw))) as c:
+        r = post(c)
+        assert r.status_code == 503 and "NVIDIA_API_KEY" in r.json()["detail"]
+    with TestClient(create_app(Settings(demo_mode=False, **kw))) as c:  # production: no hint
+        assert "NVIDIA_API_KEY" not in post(c).json()["detail"]
+
+
+def test_agent_refuses_to_start_without_tools_when_required(tmp_path):
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from agent_platform.api import create_app
+    from agent_platform.config import Settings
+
+    s = Settings(internal_key="test-key", data_dir=str(tmp_path), require_mcp_servers=True,
+                 mcp_servers_file=str(tmp_path / "missing.json"))
+    with pytest.raises(FileNotFoundError), TestClient(create_app(s)):
+        pass

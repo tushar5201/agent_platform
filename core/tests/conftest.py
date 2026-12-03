@@ -9,12 +9,13 @@ from typing import Any
 
 import pytest
 import uvicorn
-from agent_platform.api import create_app
-from agent_platform.config import Settings
 from fastapi.testclient import TestClient
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+
+from agent_platform.api import create_app
+from agent_platform.config import Settings
 
 ROOT = Path(__file__).resolve().parents[2]
 

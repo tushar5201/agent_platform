@@ -24,6 +24,7 @@ interface State {
     activeId: string | null;
     messages: Message[];
     streaming: boolean;
+    loading: boolean;
     error: string | null;
     notice: string | null;
     disclaimer: string | null;
@@ -67,6 +68,7 @@ export function createChatStore(api: ChatApi) {
             activeId: null,
             messages: [],
             streaming: false,
+            loading: false,
             error: null,
             notice: null,
             disclaimer: null,
@@ -78,14 +80,21 @@ export function createChatStore(api: ChatApi) {
 
             async selectChat(id) {
                 if (get().streaming) return;
-                set({ activeId: id, messages: [], error: null, notice: null });
+                set({ activeId: id, messages: [], error: null, notice: null, loading: true });
                 try {
                     const items = await fetchHistory(api, id);
                     if (get().activeId !== id) return;
                     set({ messages: items.map((m) => ({ id: newId(), role: m.role, text: m.text, tools: [] })) });
+                    if (items.length === 0)
+                        set({
+                            notice:
+                                "This conversation's history is not on the server (it may have been reset or you switched environments). Start a new chat, or remove it from the list.",
+                        });
                 } catch (e) {
                     if (get().activeId === id)
                         set({ error: e instanceof ApiError ? e.message : "Could not load this chat." });
+                } finally {
+                    if (get().activeId === id) set({ loading: false });
                 }
             },
 
@@ -104,6 +113,8 @@ export function createChatStore(api: ChatApi) {
                 const text = raw.trim();
                 if (!text || get().streaming) return;
                 const id = get().activeId ?? newId();
+                const isNew = !get().conversations.some((c) => c.id === id);
+                let rejected = false;
                 controller = new AbortController();
                 set((s) => ({
                     activeId: id,
@@ -141,6 +152,12 @@ export function createChatStore(api: ChatApi) {
                 } catch (e) {
                     if ((e as Error).name !== "AbortError")
                         set({ error: e instanceof ApiError ? e.message : "Network error. Please retry." });
+                    if (e instanceof ApiError && isNew) {
+                        rejected = true; // server never stored this chat, so do not list it
+                        const conversations = get().conversations.filter((c) => c.id !== id);
+                        save(conversations);
+                        set({ conversations });
+                    }
                 } finally {
                     controller = null;
                     set((s) => {
@@ -151,7 +168,7 @@ export function createChatStore(api: ChatApi) {
                         );
                         return { streaming: false, messages };
                     });
-                    touch(id);
+                    if (!rejected) touch(id);
                 }
             },
         };

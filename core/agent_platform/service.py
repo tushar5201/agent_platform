@@ -59,7 +59,9 @@ class ChatService:
         self.s, self.store, self.checkpointer = settings, store, checkpointer
         self._model = model
         self._fallbacks = fallbacks
-        self.servers = load_servers(settings.mcp_servers_file)
+        self.servers = load_servers(
+            settings.mcp_servers_file, required=settings.require_mcp_servers
+        )
 
     def _build(self, spec: str):
         env = PROVIDER_KEYS.get(spec.split(":", 1)[0])
@@ -78,6 +80,9 @@ class ChatService:
         if self._fallbacks is None:
             self._fallbacks = []
             for spec in filter(None, (x.strip() for x in self.s.fallback_models.split(","))):
+                parts = spec.split(":")
+                if len(parts) > 2 and parts[0] == parts[1]:
+                    log.warning("fallback '%s' repeats provider prefix, see .env.example", spec)
                 try:
                     self._fallbacks.append(self._build(spec))
                 except Exception as e:
@@ -105,8 +110,9 @@ class ChatService:
         try:
             self._get_model()
         except Exception as e:
-            log.error("model init failed: %s", type(e).__name__)
-            raise ChatRejected(503, "Model is not configured.") from e
+            log.error("model init failed: %s", e)
+            hint = f" ({e})" if self.s.demo_mode else ""  # demo only: name the missing env var
+            raise ChatRejected(503, f"Model is not configured{hint}.") from e
         if not await self.store.hit_daily(caller.user_id, self.s.daily_chat_cap):
             raise ChatRejected(429, "Daily chat limit reached.")
         return thread_id
