@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS audit (
   ok INTEGER NOT NULL, flagged INTEGER NOT NULL, ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS audit_user ON audit (user_id, ts);
+CREATE TABLE IF NOT EXISTS chats (
+  user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, title TEXT NOT NULL,
+  created REAL NOT NULL, updated REAL NOT NULL,
+  PRIMARY KEY (user_id, conversation_id)
+);
 """
 
 
@@ -68,3 +73,42 @@ class Store:
             "ORDER BY id DESC LIMIT ?", (user_id, limit))
         cols = ["tool", "args", "ok", "flagged", "ms"]
         return [dict(zip(cols, r, strict=True)) for r in await cur.fetchall()]
+
+    async def touch_chat(self, user_id: str, conversation_id: str, title: str) -> None:
+        """Create the chat row on first message, bump its time on later ones."""
+        assert self.conn
+        now = time.time()
+        await self.conn.execute(
+            "INSERT INTO chats (user_id, conversation_id, title, created, updated) "
+            "VALUES (?,?,?,?,?) ON CONFLICT(user_id, conversation_id) "
+            "DO UPDATE SET updated = excluded.updated",
+            (user_id, conversation_id, title, now, now),
+        )
+        await self.conn.commit()
+
+    async def list_chats(self, user_id: str, limit: int = 50) -> list[dict]:
+        assert self.conn
+        cur = await self.conn.execute(
+            "SELECT conversation_id, title, updated FROM chats WHERE user_id=? "
+            "ORDER BY updated DESC LIMIT ?", (user_id, limit))
+        return [{"id": r[0], "title": r[1], "updated": r[2]} for r in await cur.fetchall()]
+
+    async def delete_chat(self, user_id: str, conversation_id: str) -> bool:
+        assert self.conn
+        cur = await self.conn.execute(
+            "DELETE FROM chats WHERE user_id=? AND conversation_id=?", (user_id, conversation_id))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def known_chats(self) -> set[tuple[str, str]]:
+        assert self.conn
+        cur = await self.conn.execute("SELECT user_id, conversation_id FROM chats")
+        return {(r[0], r[1]) for r in await cur.fetchall()}
+
+    async def add_chat_if_missing(self, user_id: str, conversation_id: str, title: str,
+                                  ts: float) -> None:
+        assert self.conn
+        await self.conn.execute(
+            "INSERT OR IGNORE INTO chats (user_id, conversation_id, title, created, updated) "
+            "VALUES (?,?,?,?,?)", (user_id, conversation_id, title, ts, ts))
+        await self.conn.commit()

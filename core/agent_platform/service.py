@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from langchain.agents import create_agent
@@ -40,6 +42,11 @@ Rules:
 
 
 PROVIDER_KEYS = {"groq": "GROQ_API_KEY", "nvidia": "NVIDIA_API_KEY"}
+
+
+def chat_title(message: str) -> str:
+    """Short list title from the first message. Secrets are redacted before it is stored."""
+    return " ".join(redact(message).split())[:48] or "New chat"
 
 
 class ChatRejected(Exception):
@@ -115,6 +122,8 @@ class ChatService:
             raise ChatRejected(503, f"Model is not configured{hint}.") from e
         if not await self.store.hit_daily(caller.user_id, self.s.daily_chat_cap):
             raise ChatRejected(429, "Daily chat limit reached.")
+        await self.store.touch_chat(caller.user_id, thread_id.rpartition(":")[2],
+                                    chat_title(message))
         return thread_id
 
     async def history(self, caller: Caller, conversation_id: str) -> list[dict]:
@@ -133,6 +142,40 @@ class ChatService:
             elif m.type == "ai" and text and not m.tool_calls:
                 out.append({"role": "assistant", "text": text})
         return out
+
+    async def list_chats(self, caller: Caller) -> list[dict]:
+        return await self.store.list_chats(caller.user_id)
+
+    async def delete_chat(self, caller: Caller, conversation_id: str) -> bool:
+        """Remove the list entry and stored messages of the caller's own thread only."""
+        try:
+            thread_id = make_thread_id(caller.user_id, conversation_id)
+        except ValueError as e:
+            raise ChatRejected(422, str(e)) from e
+        await self.checkpointer.adelete_thread(thread_id)
+        return await self.store.delete_chat(caller.user_id, conversation_id)
+
+    async def backfill_chats(self, conn) -> int:
+        """Startup upgrade: list chats that predate the chats table (later runs do nothing)."""
+        cur = await conn.execute("SELECT DISTINCT thread_id FROM checkpoints")
+        known = await self.store.known_chats()
+        added = 0
+        for (thread_id,) in await cur.fetchall():
+            user_id, _, conv = thread_id.rpartition(":")  # conversation ids never contain ':'
+            if not user_id or not conv or (user_id, conv) in known:
+                continue
+            tup = await self.checkpointer.aget_tuple({"configurable": {"thread_id": thread_id}})
+            if not tup:
+                continue
+            msgs = tup.checkpoint["channel_values"].get("messages", [])
+            first = next((text_of(m.content) for m in msgs if m.type == "human"), "")
+            try:
+                ts = datetime.fromisoformat(tup.checkpoint["ts"]).timestamp()
+            except (KeyError, ValueError):
+                ts = time.time()
+            await self.store.add_chat_if_missing(user_id, conv, chat_title(first), ts)
+            added += 1
+        return added
 
     async def _load_tools(self, token: str):
         conns = connections_for(self.servers, token)

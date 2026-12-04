@@ -65,6 +65,12 @@ def create_app(settings: Settings | None = None, model=None, fallbacks=None) -> 
         await saver.setup()
         app.state.service = ChatService(s, store, saver, model=model, fallbacks=fallbacks)
         app.state.store = store
+        try:
+            added = await app.state.service.backfill_chats(conn)
+            if added:
+                logging.getLogger("uvicorn.error").info("listed %d earlier chats", added)
+        except Exception:  # an upgrade helper must never stop the service from starting
+            logging.getLogger("uvicorn.error").exception("chat list backfill failed")
         yield
         await conn.close()
         await store.close()
@@ -96,6 +102,19 @@ def create_app(settings: Settings | None = None, model=None, fallbacks=None) -> 
         caller = resolve_caller(request, s)
         try:
             return {"messages": await request.app.state.service.history(caller, conversation_id)}
+        except ChatRejected as e:
+            raise HTTPException(e.status, e.detail) from e
+
+    @app.get("/v1/chats")
+    async def chats(request: Request):
+        caller = resolve_caller(request, s)
+        return {"chats": await request.app.state.service.list_chats(caller)}
+
+    @app.delete("/v1/chat/{conversation_id}")
+    async def delete_chat(conversation_id: str, request: Request):
+        caller = resolve_caller(request, s)
+        try:
+            return {"deleted": await request.app.state.service.delete_chat(caller, conversation_id)}
         except ChatRejected as e:
             raise HTTPException(e.status, e.detail) from e
 
