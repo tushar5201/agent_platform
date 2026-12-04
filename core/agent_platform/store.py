@@ -19,6 +19,13 @@ CREATE TABLE IF NOT EXISTS audit (
   ok INTEGER NOT NULL, flagged INTEGER NOT NULL, ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS audit_user ON audit (user_id, ts);
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, user_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL, model TEXT NOT NULL, outcome TEXT NOT NULL,
+  ttft_ms INTEGER, total_ms INTEGER NOT NULL, model_calls INTEGER NOT NULL,
+  tool_calls INTEGER NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS runs_ts ON runs (ts);
 CREATE TABLE IF NOT EXISTS chats (
   user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, title TEXT NOT NULL,
   created REAL NOT NULL, updated REAL NOT NULL,
@@ -73,6 +80,19 @@ class Store:
             "ORDER BY id DESC LIMIT ?", (user_id, limit))
         cols = ["tool", "args", "ok", "flagged", "ms"]
         return [dict(zip(cols, r, strict=True)) for r in await cur.fetchall()]
+    
+    async def record_run(self, *, user_id: str, thread_id: str, model: str, outcome: str,
+                         ttft_ms: int | None, total_ms: int, model_calls: int, tool_calls: int,
+                         input_tokens: int, output_tokens: int) -> None:
+        """One row per chat run: timing, call counts and token usage. Never the message text."""
+        assert self.conn
+        await self.conn.execute(
+            "INSERT INTO runs (ts, user_id, thread_id, model, outcome, ttft_ms, total_ms, "
+            "model_calls, tool_calls, input_tokens, output_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (time.time(), user_id, thread_id, model, outcome, ttft_ms, total_ms, model_calls,
+             tool_calls, input_tokens, output_tokens),
+        )
+        await self.conn.commit()
 
     async def touch_chat(self, user_id: str, conversation_id: str, title: str) -> None:
         """Create the chat row on first message, bump its time on later ones."""

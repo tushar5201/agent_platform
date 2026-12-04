@@ -190,6 +190,9 @@ class ChatService:
         return tools, failed
 
     async def stream(self, caller: Caller, message: str, thread_id: str) -> AsyncIterator[dict]:
+        t0 = time.perf_counter()
+        run = {"ttft": None, "model_calls": 0, "tool_calls": 0, "tin": 0, "tout": 0,
+               "model": "", "outcome": "aborted"}  # "aborted" if the client leaves mid-stream
         try:
             tools, failed = await self._load_tools(caller.token)
             agent = create_agent(
@@ -218,22 +221,43 @@ class ChatService:
                             and not msg.tool_calls and not getattr(msg, "tool_call_chunks", None)):
                         text = text_of(msg.content)
                         if text:
+                            if run["ttft"] is None:
+                                run["ttft"] = int((time.perf_counter() - t0) * 1000)
                             yield {"event": "token", "data": {"text": text}}
                 else:
                     for update in chunk.values():
                         msgs = update.get("messages", []) if isinstance(update, dict) else []
                         for m in msgs:
                             if isinstance(m, AIMessage):
+                                run["model_calls"] += 1
+                                usage = m.usage_metadata or {}
+                                run["tin"] += int(usage.get("input_tokens", 0))
+                                run["tout"] += int(usage.get("output_tokens", 0))
+                                run["model"] = (m.response_metadata or {}).get(
+                                    "model_name") or run["model"]
                                 for tc in m.tool_calls:
+                                    run["tool_calls"] += 1
                                     args = redact(json.dumps(tc.get("args", {})))[:300]
                                     yield {"event": "tool_start",
                                            "data": {"name": tc["name"], "args": args}}
                             elif isinstance(m, ToolMessage):
                                 yield {"event": "tool_end",
                                        "data": {"name": m.name, "ok": m.status != "error"}}
+            run["outcome"] = "ok"  # set before the last yield: the client may leave right there
             yield {"event": "done",
                    "data": {"conversation_id": thread_id.split(":", 1)[1],
                             "disclaimer": self.s.disclaimer}}
         except Exception as e:
+            run["outcome"] = "error"
             log.exception("chat failed (%s)", type(e).__name__)
             yield {"event": "error", "data": {"message": "Something went wrong. Please retry."}}
+        finally:
+            try:  # measuring a run must never break it
+                await self.store.record_run(
+                    user_id=caller.user_id, thread_id=thread_id,
+                    model=run["model"] or self.s.llm_model, outcome=run["outcome"],
+                    ttft_ms=run["ttft"], total_ms=int((time.perf_counter() - t0) * 1000),
+                    model_calls=run["model_calls"], tool_calls=run["tool_calls"],
+                    input_tokens=run["tin"], output_tokens=run["tout"])
+            except Exception:
+                log.exception("could not record run metrics")
