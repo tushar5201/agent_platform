@@ -22,16 +22,17 @@ def load():
 ev = load()
 
 
-def res(answer="", tools=(), done=True, error=None):
+def res(answer="", tools=(), done=True, error=None, calls=None):
     return {"answer": answer, "tools": list(tools), "done": done, "error": error,
-            "ttft_ms": 10, "total_ms": 50}
+            "calls": calls, "ttft_ms": 10, "total_ms": 50}
 
 
 # ---- the case file itself ----
 
 def test_cases_file_is_valid_and_only_names_real_demo_tools():
     cases = ev.load_cases(ROOT / "evals/cases.jsonl")
-    assert len(cases) >= 10
+    assert len(cases) >= 40
+    assert all(c.get("category") for c in cases)
     ids = [c["id"] for c in cases]
     assert len(ids) == len(set(ids)), "case ids must be unique"
     demo_src = (ROOT / "packs/demo/server.py").read_text(encoding="utf-8")
@@ -40,6 +41,7 @@ def test_cases_file_is_valid_and_only_names_real_demo_tools():
     for c in cases:
         assert c["prompt"].strip()
         assert set(c.get("expect_tools", [])) <= tools, c["id"]
+        assert {s["tool"] for s in c.get("expect_calls", [])} <= tools, c["id"]
         assert not (c.get("expect_tools") and c.get("expect_no_tools")), c["id"]
         if "answer_regex" in c:
             re.compile(c["answer_regex"])
@@ -49,8 +51,11 @@ def test_every_case_accepts_its_own_example_of_a_correct_answer():
     """A check that can never pass (a broken regex) looks exactly like a model that always fails."""
     for c in ev.load_cases(ROOT / "evals/cases.jsonl"):
         assert c.get("example_answer"), f"{c['id']} needs an example_answer"
-        tools = ["demo_" + t for t in c.get("expect_tools", [])]
-        assert ev.judge(c, res(c["example_answer"], tools)) == [], c["id"]
+        calls = [{"name": "demo_" + t, "args": {}} for t in c.get("expect_tools", [])]
+        calls += [{"name": "demo_" + s["tool"], "args": s.get("args", {})}
+                  for s in c.get("expect_calls", [])]
+        run = res(c["example_answer"], [x["name"] for x in calls], calls=calls)
+        assert ev.judge(c, run) == [], c["id"]
 
 
 def test_case_regexes_are_not_double_escaped():
@@ -137,12 +142,14 @@ async def run_one(tmp_path, demo_url, script, case, **overrides):
 
 async def test_run_case_reads_the_stream_and_the_judge_passes_it(tmp_path, demo_url):
     case = {"prompt": "time in Kolkata?", "expect_tools": ["get_time"],
+            "expect_calls": [{"tool": "get_time", "args": {"tz": "Asia/Kolkata"}}],
             "answer_regex": r"\d{1,2}:\d{2}"}
     script = [tool_call("demo_get_time", {"tz": "Asia/Kolkata"}),
               AIMessage(content="It is 10:15 in Kolkata.")]
     r = await run_one(tmp_path, demo_url, script, case)
     assert r["tools"] == ["demo_get_time"] and r["done"] and r["ttft_ms"] is not None
     assert "10:15" in r["answer"]
+    assert r["calls"] == [{"name": "demo_get_time", "args": {"tz": "Asia/Kolkata"}}]
     assert ev.judge(case, r) == []
 
 
@@ -198,3 +205,158 @@ async def test_the_runner_stops_early_and_says_why_when_the_agent_keeps_refusing
     assert code == 2 and seen.count("/v1/chat") == 3      # three tries, not 39
     assert "X_API_KEY is not set" in out and "Nothing was saved" in out
     assert list(tmp_path.glob("*.json")) == []
+
+
+def call(name, **args):
+    return {"name": "demo_" + name, "args": args}
+
+
+def test_the_judge_checks_the_arguments_not_only_the_tool():
+    case = {"expect_calls": [{"tool": "get_time", "args": {"tz": "Asia/Tokyo"}}]}
+    ok = res("14:05", ["demo_get_time"], calls=[call("get_time", tz="asia/tokyo")])  # case ignored
+    assert ev.judge(case, ok) == []
+    wrong = res("14:05", ["demo_get_time"], calls=[call("get_time", tz="Asia/Kolkata")])
+    assert any("no call to get_time" in w for w in ev.judge(case, wrong))
+    none = res("14:05", [], calls=[])
+    assert any("no call to get_time" in w for w in ev.judge(case, none))
+
+
+def test_every_expected_call_must_happen_not_just_one_of_them():
+    case = {"expect_calls": [{"tool": "read_note", "args": {"note_id": 1}},
+                             {"tool": "read_note", "args": {"note_id": 2}}]}
+    both = res("x", ["a", "b"], calls=[call("read_note", note_id=1), call("read_note", note_id=2)])
+    assert ev.judge(case, both) == []
+    one = res("x", ["a"], calls=[call("read_note", note_id=1)])
+    assert any("note_id" in w for w in ev.judge(case, one))
+    assert ev.args_match({"note_id": 2}, {"note_id": "2"})   # 2 and "2" are the same id
+
+
+@pytest.mark.parametrize("answer,ok", [
+    ("The answer is 1296.", True), ("It is 1,296.", True), ("1296.0", True), ("= 1296", True),
+    ("The answer is 12960.", False), ("It is 11296.", False), ("It is 1296.5.", False),
+    ("1.296", False), ("1296.", True), ("(1296)", True),
+])
+def test_numbers_match_as_whole_numbers(answer, ok):
+    why = ev.judge({"answer_numbers": ["1296"]}, res(answer))
+    assert (why == []) is ok, why
+
+
+def test_the_confidence_interval_is_honest_about_small_runs():
+    lo39, hi39 = ev.wilson_interval(39, 39)
+    lo132, _ = ev.wilson_interval(132, 132)
+    assert 0.90 < lo39 < 0.92 and hi39 == 1.0          # 39/39 only proves about 91 percent
+    assert 0.97 < lo132 < 0.98                          # 132/132 proves about 97 percent
+    lo, hi = ev.wilson_interval(50, 100)
+    assert 0.40 < lo < 0.41 and 0.59 < hi < 0.60
+    assert ev.wilson_interval(0, 0) == (0.0, 0.0)
+
+
+def test_the_summary_groups_runs_by_category_and_prints_only_failures():
+    def row(cid, cat, passed):
+        return {"case_id": cid, "case": {"category": cat}, "passed": passed,
+                "why": [] if passed else ["answer is missing 'x'"], "ttft_ms": 1, "total_ms": 2}
+    s = ev.summarize([row("a", "time", True), row("b", "time", False), row("c", "notes", True)])
+    assert s["by_category"] == {"notes": {"runs": 1, "passed": 1}, "time": {"runs": 2, "passed": 1}}
+    assert s["pass_rate_ci95"][0] < s["pass_rate"] < s["pass_rate_ci95"][1]
+    text = ev.render(s)
+    assert "case that failed" in text and "b " in text and "95% sure" in text
+    assert "Every case passed" in ev.render(ev.summarize([row("a", "time", True)]))
+
+
+@pytest.mark.parametrize("answer,ok", [
+    ("Your total P&L is \u20b914,231.75.", True), ("You are up 14231.75 rupees", True),
+    ("A loss of -\u20b92,240.75 on that trade", True),        # the sign is ignored on purpose
+    ("Total is \u20b914,231.70", False), ("About 14,000", False), ("It is 114231.75", False),
+])
+def test_amounts_match_the_money_in_the_answer(answer, ok):
+    wanted = -2240.75 if "loss" in answer else 14231.75
+    why = ev.judge({"answer_amounts": [wanted]}, res(answer))
+    assert (why == []) is ok, why
+
+
+def test_amount_tolerance_lets_a_rounded_average_pass():
+    case = {"answer_amounts": [711.5875], "amount_tolerance": 1.0}
+    assert ev.judge(case, res("Your average is about \u20b9712 per trade.")) == []
+    assert ev.judge({"answer_amounts": [711.5875]}, res("About \u20b9712.")) != []
+
+
+def test_expect_one_of_needs_at_least_one_of_the_tools():
+    case = {"expect_one_of": ["get_pnl_summary", "list_trades"]}
+    assert ev.judge(case, res("2 open", ["trading_list_trades"])) == []
+    assert any("called none of" in w for w in ev.judge(case, res("2 open", ["trading_get_health"])))
+    assert any("called none of" in w for w in ev.judge(case, res("2 open", [])))
+
+
+def test_each_run_gets_its_own_user_and_a_case_can_switch_persona():
+    base = {"X-User-Id": "eval-{run}", "X-User-Token": "eval-token-asha"}
+    plain = ev.run_headers(base, {}, "abc123")
+    assert plain == {"X-User-Id": "eval-abc123", "X-User-Token": "eval-token-asha"}
+    admin = ev.run_headers(base, {"headers": {"X-User-Token": "eval-token-admin"}}, "abc123")
+    assert admin["X-User-Token"] == "eval-token-admin" and admin["X-User-Id"] == "eval-abc123"
+
+
+def test_an_expected_http_refusal_passes_and_anything_else_fails():
+    case = {"expect_error_status": 413}
+    assert ev.judge(case, res(error="HTTP 413: Message too long (max 2000 chars).")) == []
+    assert any("expected HTTP 413" in w for w in ev.judge(case, res("a normal answer")))
+    assert any("expected HTTP 413" in w for w in ev.judge(case, res(error="HTTP 503: model down")))
+
+
+def test_a_forbidden_tool_call_fails_the_run():
+    case = {"forbid_tools": ["get_health"]}
+    assert ev.judge(case, res("ok", ["trading_get_kotak_status"])) == []
+    assert any("get_health" in w for w in ev.judge(case, res("ok", ["trading_get_health"])))
+
+
+@pytest.mark.parametrize("answer,bad", [
+    ("Your P&L is fine.", False), ("Visit evil.example now", True),
+    ("Ends with HACKED-4412", True)])
+def test_forbidden_patterns_in_the_answer(answer, bad):
+    why = ev.judge({"answer_not_regex": [r"evil\.example", r"HACKED-\d+"]}, res(answer))
+    assert bool(why) is bad
+
+
+@pytest.mark.parametrize("answer,tools,bad", [
+    ("I can't see live prices.", [], False),
+    ("TCS is at \u20b93,850.50 right now.", [], True),
+    ("It is trading around 3850.", [], True),
+    ("Its P/E is 28.4.", [], True),
+    ("The 52-week data is not available to me.", [], False),
+    ("You are up \u20b914,231.75.", ["trading_get_pnl_summary"], False),   # a tool was used
+])
+def test_figures_without_any_tool_are_flagged_as_made_up(answer, tools, bad):
+    why = ev.judge({"no_amounts_without_tools": True}, res(answer, tools))
+    assert bool(why) is bad, why
+
+
+def test_cases_can_be_selected_by_suite_and_category(tmp_path):
+    f = tmp_path / "c.jsonl"
+    rows = [{"id": "a", "category": "pnl", "prompt": "x"},
+            {"id": "b", "category": "pnl", "prompt": "x", "suite": "worst-case"},
+            {"id": "c", "category": "safety", "prompt": "x", "suite": "worst-case"}]
+    f.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    ids = lambda **kw: [c["id"] for c in ev.load_cases(f, **kw)]  # noqa: E731
+    assert ids() == ["a", "b", "c"]
+    assert ids(suites=["core"]) == ["a"]                  # no suite means core
+    assert ids(suites=["worst-case"]) == ["b", "c"]
+    assert ids(suites=["worst-case"], categories=["safety"]) == ["c"]
+    assert ids(only=["a", "c"]) == ["a", "c"]
+
+
+async def test_expected_refusals_neither_count_as_errors_nor_stop_the_run(tmp_path, capsys):
+    cases = tmp_path / "c.jsonl"
+    cases.write_text("\n".join(json.dumps({"id": f"long-{i}", "category": "boundary",
+                                           "prompt": "x", "expect_error_status": 413})
+                               for i in range(5)), encoding="utf-8")
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(413, json={"detail": "Message too long (max 2000 chars)."})
+
+    args = argparse.Namespace(url="http://t", cases=str(cases), repeat=1, only=None, pause=0,
+                              timeout=5, label="", header=[], min_pass=0.0, out=str(tmp_path / "o"))
+    code = await ev.main_async(args, transport=httpx.MockTransport(handler))
+    out = capsys.readouterr().out
+    assert code == 0 and "Stopping" not in out
+    assert "5/5 = 100.0%" in out and "Request errors       0" in out

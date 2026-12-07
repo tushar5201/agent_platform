@@ -22,6 +22,17 @@ def redact(text: str) -> str:
     text = _KEYVAL.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", text)
     return _LONG_TOKEN.sub("[REDACTED_TOKEN]", text)
 
+_FAKE_RESULT = re.compile(r"<\s*/?\s*tool_result", re.I)
+
+
+def neutralize_tags(text: str) -> str:
+    """Text typed by the user must never look like a tool result.
+
+    The model trusts only results of tools it called itself. A user who types a tool_result tag
+    could otherwise plant a fake answer ("max daily loss: 999999") that the model repeats."""
+    return _FAKE_RESULT.sub(lambda m: m.group(0).replace("<", "&lt;"), text)
+
+
 def truncate(text: str, max_chars: int) -> str:
     if len(text) <= max_chars:
         return text
@@ -61,4 +72,3 @@ def text_of(content) -> str:
                 parts.append(str(b.get("text", "")))
         return "".join(parts)
     return str(content)
-
