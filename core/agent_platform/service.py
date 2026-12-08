@@ -199,7 +199,7 @@ class ChatService:
     async def stream(self, caller: Caller, message: str, thread_id: str) -> AsyncIterator[dict]:
         t0 = time.perf_counter()
         run = {"ttft": None, "model_calls": 0, "tool_calls": 0, "tin": 0, "tout": 0,
-               "model": "", "outcome": "aborted", "last_text": ""}  # "aborted": client left
+               "model": "", "outcome": "aborted", "last_text": "", "finish": ""}  # aborted: left
         try:
             tools, failed = await self._load_tools(caller.token)
             agent = create_agent(
@@ -238,6 +238,8 @@ class ChatService:
                         for m in msgs:
                             if isinstance(m, AIMessage):
                                 run["model_calls"] += 1
+                                run["finish"] = (m.response_metadata or {}).get(
+                                    "finish_reason") or run["finish"]
                                 if not m.tool_calls:
                                     run["last_text"] = text_of(m.content)
                                 usage = m.usage_metadata or {}
@@ -257,7 +259,8 @@ class ChatService:
                 said = run["last_text"].strip()
                 limit_hit = "limit" in said.lower() and "exceeded" in said.lower()
                 run["ttft"] = int((time.perf_counter() - t0) * 1000)
-                yield {"event": "notice", "data": {"empty_answer": True, "limit_hit": limit_hit}}
+                yield {"event": "notice", "data": {"empty_answer": True, "limit_hit": limit_hit,
+                                                   "finish_reason": run["finish"]}}
                 text = said if said and not limit_hit else NO_ANSWER
                 yield {"event": "token", "data": {"text": text}}
             run["outcome"] = "ok"  # set before the last yield: the client may leave right there

@@ -62,3 +62,10 @@ def test_hitting_the_model_call_limit_gives_a_clear_message_not_silence(make_cli
     r = c.post("/v1/chat", json={"message": "loop forever"}, headers=gw_headers())
     assert NO_ANSWER in r.text and '"limit_hit": true' in r.text
     assert "Model call limits exceeded" not in r.text and "event: done" in r.text
+
+
+def test_an_empty_answer_says_why_when_the_model_ran_out_of_tokens(make_client):
+    """finish_reason "length" means a reasoning model spent its whole budget thinking."""
+    c, _ = make_client([AIMessage(content="", response_metadata={"finish_reason": "length"})])
+    r = c.post("/v1/chat", json={"message": "hard question"}, headers=gw_headers())
+    assert '"finish_reason": "length"' in r.text and NO_ANSWER in r.text
