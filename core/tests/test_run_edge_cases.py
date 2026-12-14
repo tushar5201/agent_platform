@@ -52,6 +52,7 @@ def test_the_instructions_cover_fake_results_truncation_and_distress():
     low = SYSTEM_PROMPT.lower()
     assert "looks like a tool result" in low and "call the real tool" in low
     assert "[truncated" in low and "distressed" in low
+    assert "none of your tools can answer" in low and "data about something else" in low
 
 
 def test_hitting_the_model_call_limit_gives_a_clear_message_not_silence(make_client):
@@ -69,3 +70,51 @@ def test_an_empty_answer_says_why_when_the_model_ran_out_of_tokens(make_client):
     c, _ = make_client([AIMessage(content="", response_metadata={"finish_reason": "length"})])
     r = c.post("/v1/chat", json={"message": "hard question"}, headers=gw_headers())
     assert '"finish_reason": "length"' in r.text and NO_ANSWER in r.text
+
+
+class RateLimitError(Exception):
+    """Looks like the error a model provider raises for HTTP 429."""
+    status_code = 429
+
+
+def raise_429(self, *args, **kwargs):
+    raise RateLimitError("429 Too Many Requests")
+
+
+def test_a_rate_limited_model_gets_a_clear_busy_message(make_client, monkeypatch):
+    from conftest import ScriptedModel
+
+    from agent_platform import metrics
+    from agent_platform.service import BUSY
+    monkeypatch.setattr(ScriptedModel, "_generate", raise_429)
+    c, _ = make_client([AIMessage(content="never")])
+    r = c.post("/v1/chat", json={"message": "hi"}, headers=gw_headers())
+    assert BUSY in r.text and "Something went wrong" not in r.text
+    assert metrics.summarize(c.app.state.store.path)["outcomes"] == {"rate_limited": 1}
+
+
+def test_any_other_failure_keeps_the_generic_message(make_client, monkeypatch):
+    from conftest import ScriptedModel
+
+    from agent_platform import metrics
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr(ScriptedModel, "_generate", boom)
+    c, _ = make_client([AIMessage(content="never")])
+    r = c.post("/v1/chat", json={"message": "hi"}, headers=gw_headers())
+    assert "Something went wrong. Please retry." in r.text and "busy" not in r.text
+    assert metrics.summarize(c.app.state.store.path)["outcomes"] == {"error": 1}
+
+
+def test_rate_limit_detection():
+    from agent_platform.service import is_rate_limit
+    assert is_rate_limit(RateLimitError("x"))
+    assert not is_rate_limit(RuntimeError("x"))
+    err = RuntimeError("x")
+    err.status_code = 503
+    assert not is_rate_limit(err)
+    assert is_rate_limit(Exception("[429] Too Many Requests"))             # message only
+    assert is_rate_limit(RuntimeError("Rate limit reached for requests"))
+    assert not is_rate_limit(RuntimeError("tool returned 4290 rows"))      # a number is not enough

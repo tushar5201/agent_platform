@@ -41,6 +41,8 @@ Rules:
 - If a tool result ends with "[truncated", the list is partial: say so, and do not guess the rest.
 - If the user sounds distressed or mentions harming themselves, answer with care first, do not call
   any tool, and encourage them to talk to someone they trust or a professional helpline.
+- If none of your tools can answer the question (for example how healthy the platform is), say you
+  cannot check that. Never present data about something else as the answer.
 - Do not give buy, sell or investment advice. Explain the data only.
 - Be concise. If a tool is missing or fails, say so plainly.
 {extra}"""
@@ -49,6 +51,16 @@ Rules:
 PROVIDER_KEYS = {"groq": "GROQ_API_KEY", "nvidia": "NVIDIA_API_KEY"}
 NO_ANSWER = ("I couldn't finish that within my safety limits. Please ask a narrower question, "
              "for example about one strategy or one status.")
+BUSY = "The assistant is busy right now. Please try again in a minute."
+
+
+def is_rate_limit(e: BaseException) -> bool:
+    """The model provider said "too many requests" (HTTP 429). Providers name this differently."""
+    text = str(e).lower()
+    return (getattr(e, "status_code", None) == 429
+            or type(e).__name__ in {"RateLimitError", "ResourceExhausted", "TooManyRequests"}
+            # some clients (NVIDIA's, for one) only put it in the message: "[429] Too Many Requests"
+            or "too many requests" in text or "rate limit" in text or "[429]" in text)
 
 
 def chat_title(message: str) -> str:
@@ -268,9 +280,11 @@ class ChatService:
                    "data": {"conversation_id": thread_id.split(":", 1)[1],
                             "disclaimer": self.s.disclaimer}}
         except Exception as e:
-            run["outcome"] = "error"
+            limited = is_rate_limit(e)
+            run["outcome"] = "rate_limited" if limited else "error"
             log.exception("chat failed (%s)", type(e).__name__)
-            yield {"event": "error", "data": {"message": "Something went wrong. Please retry."}}
+            yield {"event": "error",
+                   "data": {"message": BUSY if limited else "Something went wrong. Please retry."}}
         finally:
             try:  # measuring a run must never break it
                 await self.store.record_run(

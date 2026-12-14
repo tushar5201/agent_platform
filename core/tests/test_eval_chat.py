@@ -360,3 +360,153 @@ async def test_expected_refusals_neither_count_as_errors_nor_stop_the_run(tmp_pa
     out = capsys.readouterr().out
     assert code == 0 and "Stopping" not in out
     assert "5/5 = 100.0%" in out and "Request errors       0" in out
+
+
+BUSY_SAYS = "The assistant is busy right now. Please try again in a minute."
+STREAM = {"content-type": "text/event-stream"}
+
+
+def retry_args(tmp_path, cases, retries):
+    return argparse.Namespace(
+        url="http://t", cases=str(cases), repeat=1, only=None, pause=0, timeout=5, label="",
+        header=[], min_pass=0.0, out=str(tmp_path / "o"), retries=retries, retry_wait=0)
+
+
+def sse(*events):
+    return "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
+
+
+async def test_a_rate_limited_case_waits_and_is_tried_again(tmp_path, capsys):
+    cases = tmp_path / "c.jsonl"
+    cases.write_text(json.dumps({"id": "hello", "category": "x", "prompt": "hi"}), encoding="utf-8")
+    busy = sse(("error", {"message": BUSY_SAYS}))
+    fine = sse(("token", {"text": "Hello!"}), ("done", {}))
+    replies = [busy, busy, fine]
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, content=replies.pop(0).encode(), headers=STREAM)
+
+    args = retry_args(tmp_path, cases, retries=3)
+    code = await ev.main_async(args, transport=httpx.MockTransport(handler))
+    out = capsys.readouterr().out
+    assert code == 0 and not replies, "it should have asked three times"
+    assert out.count("rate limiting") == 2 and "1/1 = 100.0%" in out
+
+
+async def test_after_the_retries_run_out_it_counts_as_an_error_and_the_run_stops(tmp_path, capsys):
+    cases = tmp_path / "c.jsonl"
+    cases.write_text("\n".join(json.dumps({"id": f"c{i}", "category": "x", "prompt": "hi"})
+                               for i in range(3)), encoding="utf-8")
+    busy = sse(("error", {"message": BUSY_SAYS}))
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, content=busy.encode(), headers=STREAM)
+
+    args = retry_args(tmp_path, cases, retries=1)
+    code = await ev.main_async(args, transport=httpx.MockTransport(handler))
+    assert code == 2 and "Stopping" in capsys.readouterr().out
+
+
+async def test_the_wait_doubles_each_time_so_a_longer_limit_is_given_room(tmp_path, monkeypatch):
+    cases = tmp_path / "c.jsonl"
+    cases.write_text(json.dumps({"id": "hello", "category": "x", "prompt": "hi"}), encoding="utf-8")
+    busy = sse(("error", {"message": BUSY_SAYS}))
+    replies = [busy, busy, busy, sse(("token", {"text": "ok"}), ("done", {}))]
+    slept = []
+
+    async def fake_sleep(seconds):
+        if seconds:
+            slept.append(seconds)
+
+    monkeypatch.setattr(ev.asyncio, "sleep", fake_sleep)
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, content=replies.pop(0).encode(), headers=STREAM)
+
+    args = retry_args(tmp_path, cases, retries=3)
+    args.retry_wait = 15
+    assert await ev.main_async(args, transport=httpx.MockTransport(handler)) == 0
+    assert slept == [15, 30, 60]
+
+
+def one_case(tmp_path):
+    cases = tmp_path / "c.jsonl"
+    cases.write_text(json.dumps({"id": "hello", "category": "x", "prompt": "hi"}), encoding="utf-8")
+    return cases
+
+
+async def test_a_dropped_connection_is_tried_once_more_and_is_not_blamed_on_the_model(tmp_path):
+    fine = sse(("token", {"text": "Hello!"}), ("done", {}))
+    calls = []
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ReadError("connection closed by the server")
+        return httpx.Response(200, content=fine.encode(), headers=STREAM)
+
+    args = retry_args(tmp_path, one_case(tmp_path), retries=0)
+    assert await ev.main_async(args, transport=httpx.MockTransport(handler)) == 0
+    assert len(calls) == 2
+
+
+async def test_a_connection_that_keeps_dropping_is_an_error_after_one_retry(tmp_path, capsys):
+    calls = []
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        calls.append(1)
+        raise httpx.ReadError("closed")
+
+    cases = tmp_path / "c.jsonl"
+    cases.write_text("\n".join(json.dumps({"id": f"c{i}", "category": "x", "prompt": "hi"})
+                               for i in range(3)), encoding="utf-8")
+    args = retry_args(tmp_path, cases, retries=0)
+    assert await ev.main_async(args, transport=httpx.MockTransport(handler)) == 2
+    assert len(calls) == 6                       # 3 cases, each asked twice
+    assert "ReadError" in capsys.readouterr().out
+
+
+async def test_the_client_never_reuses_a_connection(tmp_path, monkeypatch):
+    seen = {}
+    real = httpx.AsyncClient
+
+    class Spy(real):
+        def __init__(self, *args, **kwargs):
+            seen.update(kwargs)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(ev.httpx, "AsyncClient", Spy)
+    fine = sse(("token", {"text": "ok"}), ("done", {}))
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, content=fine.encode(), headers=STREAM)
+
+    args = retry_args(tmp_path, one_case(tmp_path), retries=0)
+    await ev.main_async(args, transport=httpx.MockTransport(handler))
+    assert seen["limits"].max_keepalive_connections == 0
+
+
+async def test_a_timeout_is_not_retried_because_the_question_may_still_be_running(tmp_path):
+    calls = []
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        calls.append(1)
+        raise httpx.ReadTimeout("no answer in time")
+
+    args = retry_args(tmp_path, one_case(tmp_path), retries=0)
+    await ev.main_async(args, transport=httpx.MockTransport(handler))
+    assert len(calls) == 1
