@@ -1,0 +1,58 @@
+name: ci
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mcp-trading:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: mcp-trading } }
+    env:
+      # The eval judge lives in the public agent_platform repo (same owner).
+      AGENT_PLATFORM_DIR: ${{ github.workspace }}/agent_platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/agent_platform
+          path: agent_platform
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -e ".[dev]"
+      # CI is set by GitHub, so a missing judge FAILS the eval-case test instead of skipping it.
+      - run: pytest -q
+      # ruff is not run here yet: two old findings in src/mcp_trading/__main__.py.
+
+  backend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm i -g pnpm@12.22.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm i -g pnpm@12.22.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build
+      # pnpm lint is not run here yet: 35 old errors (mostly no-explicit-any) are still open.

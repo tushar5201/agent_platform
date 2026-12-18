@@ -9,7 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AGENT_", env_file=".env", extra="ignore")
 
-    llm_model: str = "groq:llama-3.3-70b-versatile"
+    llm_model: str = "groq:openai/gpt-oss-20b"
     # Comma-separated "provider:model" list tried in order when the primary call fails (429, 5xx).
     fallback_models: str = ""
     llm_temperature: float = 0.2

@@ -28,5 +28,5 @@ def check(spec: str, runs: int = 3) -> None:
 
 if __name__ == "__main__":
     load_dotenv()
-    for spec in sys.argv[1:] or ["groq:llama-3.3-70b-versatile"]:
+    for spec in sys.argv[1:] or ["groq:openai/gpt-oss-20b"]:
         check(spec)

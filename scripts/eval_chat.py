@@ -277,6 +277,25 @@ def render(s: dict) -> str:
     return "\n".join(L)
 
 
+def save_results(rows: list[dict], a: argparse.Namespace, summary: dict,
+                 stop: dict | None = None, dropped: list[dict] | None = None) -> Path:
+    """Write the run to evals/results/<time>.json. A stopped run says so inside the file."""
+    out_dir = Path(a.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{datetime.now():%Y%m%d-%H%M%S}.json"
+
+    def slim(rs: list[dict]) -> list[dict]:
+        return [{k: v for k, v in r.items() if k != "case"} for r in rs]
+
+    body = {"label": a.label, "url": a.url, "repeat": a.repeat, "summary": summary,
+            "runs": slim(rows)}
+    if stop:
+        body["stopped_early"] = stop
+        body["dropped_at_stop"] = slim(dropped or [])
+    path.write_text(json.dumps(body, indent=2), encoding="utf-8")
+    return path
+
+
 async def main_async(a: argparse.Namespace,
                      transport: httpx.AsyncBaseTransport | None = None) -> int:
     cases = load_cases(Path(a.cases), a.only, getattr(a, "suite", None),
@@ -297,53 +316,78 @@ async def main_async(a: argparse.Namespace,
         except httpx.HTTPError:
             print(f"Cannot reach {a.url}. Start the agent first (docker compose up).")
             return 2
-        for rep in range(a.repeat):
-            for case in cases:
-                run_id = uuid.uuid4().hex[:12]
-                headers = run_headers({"x-demo-session": f"eval-{run_id}", **extra}, case, run_id)
-                res = await run_case(client, case, headers)
-                if res["error"] in TRANSIENT:
-                    print(f"      connection dropped ({res['error']}), trying again", flush=True)
+        stop: dict | None = None
+        dropped: list[dict] = []
+        cancelled = False
+        planned = len(cases) * a.repeat
+        try:
+            for rep in range(a.repeat):
+                for case in cases:
+                    run_id = uuid.uuid4().hex[:12]
+                    session = {"x-demo-session": f"eval-{run_id}", **extra}
+                    headers = run_headers(session, case, run_id)
                     res = await run_case(client, case, headers)
-                waited = 0
-                # The model provider said "too many requests": wait and try the same case again,
-                # so a long run is not wasted by a short limit. (The agent says "busy right now".)
-                while "busy right now" in str(res["error"]) and waited < getattr(a, "retries", 0):
-                    wait = getattr(a, "retry_wait", 15.0) * 2 ** waited
-                    print(f"      model provider is rate limiting, waiting {wait:g} s", flush=True)
-                    await asyncio.sleep(wait)
-                    waited += 1
-                    res = await run_case(client, case, headers)
-                why = judge(case, res)
-                err = res["error"]
-                if case.get("expect_error_status") and not why:
-                    err = None  # the refusal was the expected outcome, not a broken agent
-                rows.append({"case_id": case["id"], "case": case, "passed": not why, "why": why,
-                             "ttft_ms": res["ttft_ms"], "total_ms": res["total_ms"],
-                             "tools": res["tools"], "answer": res["answer"][:600],
-                             "error": err})
-                print(f"[{rep + 1}/{a.repeat}] {case['id']:<24}{'PASS' if not why else 'FAIL'}"
-                      f"  {res['total_ms']} ms", flush=True)
-                if why:  # show the evidence now, so a bad check is easy to tell from a bad answer
-                    shown = " ".join(res["answer"].split())[:160] or "(empty)"
-                    print(f"      tools: {res['tools'] or 'none'}", flush=True)
-                    if res.get("notices"):
-                        print(f"      notices: {res['notices']}", flush=True)
-                    print(f"      answer: {shown}", flush=True)
-                broken = broken + 1 if err else 0
-                if broken >= 3:
-                    print(f"\nStopping: {broken} requests in a row failed ({err}).")
-                    print("Fix the agent first, then run again. Nothing was saved.")
-                    return 2
-                await asyncio.sleep(a.pause)
+                    if res["error"] in TRANSIENT:
+                        print(f"      connection dropped ({res['error']}), trying again",
+                              flush=True)
+                        res = await run_case(client, case, headers)
+                    waited = 0
+                    # The model provider said "too many requests": wait and try the same case
+                    # again, so a long run is not wasted by a short limit.
+                    # (The agent says "busy right now".)
+                    retries = getattr(a, "retries", 0)
+                    while "busy right now" in str(res["error"]) and waited < retries:
+                        wait = getattr(a, "retry_wait", 15.0) * 2 ** waited
+                        print(f"      model provider is rate limiting, waiting {wait:g} s",
+                              flush=True)
+                        await asyncio.sleep(wait)
+                        waited += 1
+                        res = await run_case(client, case, headers)
+                    why = judge(case, res)
+                    err = res["error"]
+                    if case.get("expect_error_status") and not why:
+                        err = None  # the refusal was the expected outcome, not a broken agent
+                    rows.append({"case_id": case["id"], "case": case, "passed": not why,
+                                 "why": why, "ttft_ms": res["ttft_ms"],
+                                 "total_ms": res["total_ms"], "tools": res["tools"],
+                                 "answer": res["answer"][:600], "error": err})
+                    print(f"[{rep + 1}/{a.repeat}] {case['id']:<24}{'PASS' if not why else 'FAIL'}"
+                          f"  {res['total_ms']} ms", flush=True)
+                    if why:  # show the evidence now: a bad check looks different from a bad answer
+                        shown = " ".join(res["answer"].split())[:160] or "(empty)"
+                        print(f"      tools: {res['tools'] or 'none'}", flush=True)
+                        if res.get("notices"):
+                            print(f"      notices: {res['notices']}", flush=True)
+                        print(f"      answer: {shown}", flush=True)
+                    broken = broken + 1 if err else 0
+                    if broken >= 3:
+                        print(f"\nStopping: {broken} requests in a row failed ({err}).")
+                        print("Fix the cause first, then run again. A used-up daily limit at the "
+                              "model provider looks like this too.")
+                        dropped = rows[-broken:]
+                        rows = rows[:-broken]
+                        stop = {"reason": f"{broken} requests in a row failed",
+                                "last_error": str(err), "completed_runs": len(rows),
+                                "planned_runs": planned}
+                        break
+                    await asyncio.sleep(a.pause)
+                if stop:
+                    break
+        except asyncio.CancelledError:  # Ctrl+C: keep what was measured so far
+            cancelled = True
+            stop = {"reason": "interrupted", "last_error": "", "completed_runs": len(rows),
+                    "planned_runs": planned}
     s = summarize(rows)
     print("\n" + render(s))
-    out_dir = Path(a.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{datetime.now():%Y%m%d-%H%M%S}.json"
-    slim = [{k: v for k, v in r.items() if k != "case"} for r in rows]
-    path.write_text(json.dumps({"label": a.label, "url": a.url, "repeat": a.repeat,
-                                "summary": s, "runs": slim}, indent=2), encoding="utf-8")
+    path = save_results(rows, a, s, stop, dropped)
+    if stop:
+        print(f"\nStopped early: {stop['reason']} ({stop['completed_runs']} of "
+              f"{stop['planned_runs']} runs counted). The failed requests are not in the numbers "
+              "above; they are listed in the saved file under dropped_at_stop.")
+        print(f"Saved partial results {path}")
+        if cancelled:
+            raise asyncio.CancelledError
+        return 2
     print(f"\nSaved {path}")
     return 1 if a.min_pass and (s["pass_rate"] or 0) < a.min_pass else 0
 

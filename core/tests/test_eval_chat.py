@@ -203,8 +203,11 @@ async def test_the_runner_stops_early_and_says_why_when_the_agent_keeps_refusing
     code = await ev.main_async(args, transport=httpx.MockTransport(handler))
     out = capsys.readouterr().out
     assert code == 2 and seen.count("/v1/chat") == 3      # three tries, not 39
-    assert "X_API_KEY is not set" in out and "Nothing was saved" in out
-    assert list(tmp_path.glob("*.json")) == []
+    assert "X_API_KEY is not set" in out and "Stopped early" in out
+    # Nothing got an answer, so there is nothing to count, but the three failures are kept.
+    saved = json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))
+    assert saved["runs"] == [] and len(saved["dropped_at_stop"]) == 3
+    assert saved["stopped_early"]["completed_runs"] == 0
 
 
 def call(name, **args):
@@ -510,3 +513,74 @@ async def test_a_timeout_is_not_retried_because_the_question_may_still_be_runnin
     args = retry_args(tmp_path, one_case(tmp_path), retries=0)
     await ev.main_async(args, transport=httpx.MockTransport(handler))
     assert len(calls) == 1
+
+
+def partial_args(tmp_path, cases):
+    return argparse.Namespace(
+        url="http://t", cases=str(cases), repeat=1, only=None, pause=0, timeout=5, label="x",
+        header=[], min_pass=0.0, out=str(tmp_path / "o"), retries=0, retry_wait=0)
+
+
+def write_cases(tmp_path, n):
+    cases = tmp_path / "c.jsonl"
+    cases.write_text("\n".join(json.dumps({"id": f"c{i}", "category": "x", "prompt": "hi"})
+                               for i in range(n)), encoding="utf-8")
+    return cases
+
+
+async def test_a_stopped_run_keeps_what_was_measured_and_leaves_out_the_failed_requests(
+        tmp_path, capsys):
+    fine = sse(("token", {"text": "Hello!"}), ("done", {}))
+    busy = sse(("error", {"message": BUSY_SAYS}))
+    replies = [fine, fine, busy, busy, busy]
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, content=replies.pop(0).encode(), headers=STREAM)
+
+    args = partial_args(tmp_path, write_cases(tmp_path, 6))
+    code = await ev.main_async(args, transport=httpx.MockTransport(handler))
+    out = capsys.readouterr().out
+    saved = json.loads(next((tmp_path / "o").glob("*.json")).read_text(encoding="utf-8"))
+    assert code == 2 and "Saved partial results" in out
+    assert [r["case_id"] for r in saved["runs"]] == ["c0", "c1"]
+    assert [r["case_id"] for r in saved["dropped_at_stop"]] == ["c2", "c3", "c4"]
+    assert saved["summary"]["runs"] == 2 and saved["summary"]["pass_rate"] == 1.0
+    assert saved["stopped_early"]["completed_runs"] == 2
+    assert saved["stopped_early"]["planned_runs"] == 6
+
+
+async def test_a_finished_run_has_no_stopped_early_marker(tmp_path):
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, content=sse(("token", {"text": "Hi"}), ("done", {})).encode(),
+                              headers=STREAM)
+
+    args = partial_args(tmp_path, write_cases(tmp_path, 2))
+    assert await ev.main_async(args, transport=httpx.MockTransport(handler)) == 0
+    saved = json.loads(next((tmp_path / "o").glob("*.json")).read_text(encoding="utf-8"))
+    assert "stopped_early" not in saved and "dropped_at_stop" not in saved
+
+
+async def test_ctrl_c_saves_the_partial_run_and_still_stops(tmp_path, capsys):
+    import asyncio
+    seen = []
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        seen.append(1)
+        if len(seen) == 3:
+            raise asyncio.CancelledError  # what Ctrl+C does inside a running asyncio program
+        return httpx.Response(200, content=sse(("token", {"text": "Hi"}), ("done", {})).encode(),
+                              headers=STREAM)
+
+    args = partial_args(tmp_path, write_cases(tmp_path, 5))
+    with pytest.raises(asyncio.CancelledError):
+        await ev.main_async(args, transport=httpx.MockTransport(handler))
+    saved = json.loads(next((tmp_path / "o").glob("*.json")).read_text(encoding="utf-8"))
+    assert saved["stopped_early"]["reason"] == "interrupted"
+    assert [r["case_id"] for r in saved["runs"]] == ["c0", "c1"]
+    assert saved["dropped_at_stop"] == []

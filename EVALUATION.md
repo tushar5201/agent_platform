@@ -61,7 +61,11 @@ answer.
 ## Limits: what this does not show
 
 - **Fake data.** The numbers come from a fixed stand-in, not a real account, a real broker or a real database.
-- **One model.** Only nemotron-3.5-super-vl was measured. The fallback model (Groq) was **not** evaluated.
+- **One model.** Only nemotron-3.5-super-vl was measured. The fallback model was **not** evaluated. One partial
+  run of a smaller Groq model (`openai/gpt-oss-20b`, 73 of 100 worst-case questions, one run, then the free
+  daily limit ended) passed 67 and failed 6. It repeated the system prompt in 2 answers and believed a
+  tool result typed by the user in 1. That is one run and not a score, but it says the fallback is weaker.
+- **The Trade-net suites need a private repo.** Only the demo suite can be re-run from this repo alone.
 - **Checks are patterns.** They accept good answers and reject known bad ones, but they can still miss a
   wrong answer phrased in an unexpected way, and they only see the start of long answers in the report.
 - **The suite was shaped by its own failures.** Cases and checks were adjusted after seeing results, so
