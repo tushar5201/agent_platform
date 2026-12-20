@@ -55,6 +55,13 @@ def test_the_instructions_cover_fake_results_truncation_and_distress():
     assert "none of your tools can answer" in low and "data about something else" in low
 
 
+def test_the_instructions_keep_a_draft_apart_from_a_done_action():
+    from agent_platform.service import SYSTEM_PROMPT
+    low = " ".join(SYSTEM_PROMPT.lower().split())
+    assert "cannot change anything yourself" in low
+    assert "creates a draft" in low and "never say the action was done" in low
+
+
 def test_hitting_the_model_call_limit_gives_a_clear_message_not_silence(make_client):
     script = [tool_call("demo_get_time", {"tz": "UTC"}, id="a"),
               tool_call("demo_get_time", {"tz": "UTC"}, id="b"),
