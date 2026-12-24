@@ -584,3 +584,19 @@ async def test_ctrl_c_saves_the_partial_run_and_still_stops(tmp_path, capsys):
     assert saved["stopped_early"]["reason"] == "interrupted"
     assert [r["case_id"] for r in saved["runs"]] == ["c0", "c1"]
     assert saved["dropped_at_stop"] == []
+
+def test_tool_arguments_are_compared_as_numbers_when_both_are_numbers():
+    assert ev.args_match({"limit_price": 4000.0}, {"limit_price": 4000})
+    assert ev.args_match({"limit_price": 4000}, {"limit_price": 4000.0})
+    assert ev.args_match({"limit_price": 3999.95}, {"limit_price": 3999.95})
+    assert not ev.args_match({"limit_price": 4000.5}, {"limit_price": 4000})
+    assert not ev.args_match({"qty": 50}, {"qty": 5})
+
+
+def test_text_arguments_are_still_compared_without_case_and_a_missing_one_never_matches():
+    assert ev.args_match({"symbol": " tcs "}, {"symbol": "TCS"})
+    assert not ev.args_match({"symbol": "INFY"}, {"symbol": "TCS"})
+    assert not ev.args_match({}, {"symbol": "TCS"})
+    assert not ev.args_match({}, {"symbol": None})   # an argument that was never sent is not "None"
+    # a true/false is never the same as a number
+    assert not ev.args_match({"flag": True}, {"flag": 1})

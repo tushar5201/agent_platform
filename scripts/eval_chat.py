@@ -135,10 +135,17 @@ def judge(case: dict, res: dict) -> list[str]:
     return why
 
 
+def _same_value(actual, wanted) -> bool:
+    """Numbers are compared as numbers (4000 and 4000.0 are the same), text without case."""
+    numeric = all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (actual, wanted))
+    if numeric:
+        return float(actual) == float(wanted)
+    return str(actual).strip().lower() == str(wanted).strip().lower()
+
+
 def args_match(actual: dict, wanted: dict) -> bool:
-    """Every wanted argument must be present with the same value (text compared without case)."""
-    return all(str(actual.get(k)).strip().lower() == str(v).strip().lower()
-               for k, v in wanted.items())
+    """Every wanted argument must be present with the same value."""
+    return all(k in actual and _same_value(actual[k], v) for k, v in wanted.items())
 
 
 def _args(raw) -> dict:
