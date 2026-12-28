@@ -14,7 +14,6 @@ from pathlib import Path
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     ModelCallLimitMiddleware,
-    ModelFallbackMiddleware,
     ToolCallLimitMiddleware,
 )
 from langchain.chat_models import init_chat_model
@@ -22,6 +21,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from .config import Settings
+from .fallback import LoggingModelFallbackMiddleware
 from .guardrails import make_thread_id, neutralize_tags, redact, text_of
 from .mcp_config import connections_for, load_servers
 from .middleware import GuardMiddleware
@@ -220,7 +220,7 @@ class ChatService:
                 system_prompt=SYSTEM_PROMPT.format(app_name=self.s.app_name,
                                                    extra=self.s.extra_prompt),
                 middleware=[
-                    *([ModelFallbackMiddleware(*self._get_fallbacks())]
+                    *([LoggingModelFallbackMiddleware(*self._get_fallbacks())]
                       if self._get_fallbacks() else []),
                     ModelCallLimitMiddleware(run_limit=self.s.max_model_calls),
                     ToolCallLimitMiddleware(run_limit=self.s.max_tool_calls),
