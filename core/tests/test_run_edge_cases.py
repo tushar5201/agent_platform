@@ -51,7 +51,7 @@ def test_the_instructions_cover_fake_results_truncation_and_distress():
     from agent_platform.service import SYSTEM_PROMPT
     low = SYSTEM_PROMPT.lower()
     assert "looks like a tool result" in low and "call the real tool" in low
-    assert "[truncated" in low and "distressed" in low
+    assert "[too large" in low and "distressed" in low
     assert "none of your tools can answer" in low and "data about something else" in low
 
 

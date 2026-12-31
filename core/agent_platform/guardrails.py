@@ -33,10 +33,12 @@ def neutralize_tags(text: str) -> str:
     return _FAKE_RESULT.sub(lambda m: m.group(0).replace("<", "&lt;"), text)
 
 
-def truncate(text: str, max_chars: int) -> str:
+def withhold_oversized(text: str, max_chars: int) -> str:
+    """A cut-off list looks complete, so a result over the limit is withheld as a whole."""
     if len(text) <= max_chars:
         return text
-    return text[:max_chars] + f"\n...[truncated {len(text) - max_chars} chars]"
+    return (f"[too large: {len(text)} chars, the limit is {max_chars}. None of it is shown. "
+            "Call again with a smaller limit or a narrower filter.]")
 
 def looks_like_injection(text: str) -> bool:
     return bool(_INJECTION.search(text))
@@ -44,8 +46,8 @@ def looks_like_injection(text: str) -> bool:
 def wrap_untrusted(tool: str, text: str, max_chars: int) -> tuple[str, bool]:
     """Clear tool output and wrap it so the model treats it as data, not instructions."""
     clean = redact(_CTRL.sub("", text))
-    clean = truncate(clean, max_chars)
     flagged = looks_like_injection(clean)
+    clean = withhold_oversized(clean, max_chars)
     clean = clean.replace("</tool_result", "<\\/tool_result")
     safe_tool = re.sub(r"[^A-Za-z0-9_.-]", "", tool)[:64]
     attrs = f'name = "{safe_tool}" trust="untrusted"' + (' suspicious="true"' if flagged else "")

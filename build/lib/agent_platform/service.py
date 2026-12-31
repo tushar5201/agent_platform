@@ -45,6 +45,7 @@ Rules:
 - If none of your tools can answer the question (for example how healthy the platform is), say you
   cannot check that. Never present data about something else as the answer.
 - Do not give buy, sell or investment advice. Explain the data only.
+- Never end a reply by saying what you will do next. If you need a tool, call it now, then answer.
 - Be concise. If a tool is missing or fails, say so plainly.
 {extra}"""
 

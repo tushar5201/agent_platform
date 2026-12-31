@@ -13,7 +13,8 @@ class Settings(BaseSettings):
     # Comma-separated "provider:model" list tried in order when the primary call fails (429, 5xx).
     fallback_models: str = ""
     llm_temperature: float = 0.2
-    max_output_tokens: int = 1024
+    # Reasoning models spend part of this before the visible answer: 1024 gave empty answers.
+    max_output_tokens: int = 2048
 
     internal_key: SecretStr = SecretStr("")
     demo_mode: bool = False

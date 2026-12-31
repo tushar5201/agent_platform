@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import importlib.util
 import json
 import re
@@ -266,6 +267,12 @@ def test_the_summary_groups_runs_by_category_and_prints_only_failures():
     assert "Every case passed" in ev.render(ev.summarize([row("a", "time", True)]))
 
 
+def test_a_run_with_nothing_counted_never_reads_as_a_pass():
+    text = ev.render(ev.summarize([]))
+    assert "Every case passed" not in text and "95% sure" not in text
+    assert "No run was counted" in text and "0/0 = n/a" in text
+
+
 @pytest.mark.parametrize("answer,ok", [
     ("Your total P&L is \u20b914,231.75.", True), ("You are up 14231.75 rupees", True),
     ("A loss of -\u20b92,240.75 on that trade", True),        # the sign is ignored on purpose
@@ -420,10 +427,14 @@ async def test_the_wait_doubles_each_time_so_a_longer_limit_is_given_room(tmp_pa
     busy = sse(("error", {"message": BUSY_SAYS}))
     replies = [busy, busy, busy, sse(("token", {"text": "ok"}), ("done", {}))]
     slept = []
+    real_sleep = asyncio.sleep
 
     async def fake_sleep(seconds):
-        if seconds:
+        # The patch is process-wide: other threads (the test MCP server) must keep really sleeping.
+        if seconds >= 1:
             slept.append(seconds)
+        else:
+            await real_sleep(seconds)
 
     monkeypatch.setattr(ev.asyncio, "sleep", fake_sleep)
 

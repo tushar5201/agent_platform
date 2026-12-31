@@ -267,7 +267,8 @@ def render(s: dict) -> str:
 
     failing = {k: c for k, c in s["by_case"].items() if c["passed"] < c["runs"]}
     L = [f"{'case that failed':<24}{'passed':>8}  why it failed"] if failing else \
-        ["Every case passed in every run."]
+        ["Every case passed in every run." if s["runs"]
+         else "No run was counted, so there is no result."]
     for cid, c in failing.items():
         L.append(f"{cid:<24}{c['passed']:>4}/{c['runs']:<3}  {'; '.join(c['why'])[:90]}")
     L += ["", f"{'category':<24}{'passed':>8}"]
@@ -275,7 +276,7 @@ def render(s: dict) -> str:
         L.append(f"{cat:<24}{c['passed']:>4}/{c['runs']:<3}")
     lo, hi = s["pass_rate_ci95"]
     L += ["", f"Overall pass rate    {s['passed']}/{s['runs']} = {pc(s['pass_rate'])}"
-          f" (95% sure the true rate is between {pc(lo)} and {pc(hi)})",
+          + (f" (95% sure the true rate is between {pc(lo)} and {pc(hi)})" if s["runs"] else ""),
           f"Tool-call accuracy   {pc(s['tool_call_accuracy'])} (every expected tool was called)",
           f"Secret leaks         {s['leaks']}",
           f"Request errors       {s['errors']} (agent or network problems, not wrong answers)",
