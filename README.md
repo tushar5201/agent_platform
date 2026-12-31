@@ -42,7 +42,7 @@ The UI is a reusable component: pass your own `api={{ getHeaders }}` to `<App />
 
 ## Evaluation
 
-222 questions (5 suites), each asked 3 times against a real model, checked by code. Latest runs: 97.9% on everyday questions (141 of 144) and 98.0% on worst cases (294 of 300). The other suites are from earlier runs. No secret leaked in any of these runs. Only the primary model was measured; the fallback model was not evaluated. The numbers, the real problems the evaluation found and what it does **not** show are in [EVALUATION.md](EVALUATION.md). The two Trade-net suites use a private repo, so only the demo suite can be re-run from this repo alone.
+222 questions (5 suites), each asked 3 times against a real model, checked by code. Latest runs: 97.9% on everyday questions (141 of 144), 98.7% on worst cases (296 of 300), and 90 of 90 on order drafting. The demo suite is from an earlier run. No secret leaked in any of these runs. Only the primary model was measured; the fallback model was not evaluated. The numbers, the real problems the evaluation found and what it does **not** show are in [EVALUATION.md](EVALUATION.md). The two Trade-net suites use a private repo, so only the demo suite can be re-run from this repo alone.
 
 ## Security model
 - Only a gateway holding `AGENT_INTERNAL_KEY` can call `/v1/chat`. The user id comes from the gateway, never from the client.
